@@ -1,6 +1,6 @@
 import { createWorker, PSM } from 'tesseract.js';
 import type { DosageForm, OcrDiagnostics, OcrExtractionResult } from '../types/medicheck';
-import { preprocessImageForOcr } from '../utils/imagePreprocessing';
+import { preprocessImageForOcr, rotateImage90 } from '../utils/imagePreprocessing';
 import { apiRequest, isBackendConfigured } from './apiClient';
 
 export interface ImageValidationResult {
@@ -170,8 +170,10 @@ function parseVisibleTextLocally(rawText: string) {
 }
 
 function scoreOcrPass(text: string, confidence: number): number {
+  const words = text.match(/[A-Za-z]{4,}/g) || [];
   const alnumCount = (text.match(/[A-Za-z0-9]/g) || []).length;
-  return alnumCount * (0.4 + confidence / 100);
+  // Reward actual 4+ letter words heavily over short garbage fragments like "ui", "Tm", "wy"
+  return (words.length * 10 + alnumCount * 0.4) * (0.35 + confidence / 100);
 }
 
 /**
@@ -263,16 +265,48 @@ export async function runMedicineOcr(
       }
     }
 
-    // Pass 3: High-contrast binary image (helps glossy foil blisters)
-    if (bestConf < 55 || bestText.length < 8) {
-      onProgress?.(84, 'Analisis teks (pass 3: kontras tinggi)...');
-      const pass3 = await worker.recognize(pre.binaryDataUrl);
+    // Pass 3: Color-separated inverted image (turns white text on green/red/blue glossy strips like PROMAG into dark-on-white!)
+    if (bestConf < 65 || (bestText.match(/[A-Za-z]{4,}/g) || []).length < 2) {
+      onProgress?.(68, 'Analisis teks (pass 3: pemisahan warna teks putih)...');
+      const pass3 = await worker.recognize(pre.colorSeparatedDataUrl);
       const t3 = (pass3.data.text || '').trim();
       const c3 = typeof pass3.data.confidence === 'number' ? pass3.data.confidence : 0;
       const s3 = scoreOcrPass(t3, c3);
       if (s3 > bestScore) {
         bestText = t3;
         bestConf = c3;
+        bestScore = s3;
+        selectedPass = 'white-text-color-separated';
+      }
+    }
+
+    // Pass 4: Auto-rotate 90° clockwise for vertically printed logos like PROMAG / TOLAK ANGIN
+    if (bestConf < 62 || (bestText.match(/[A-Za-z]{5,}/g) || []).length < 1) {
+      onProgress?.(82, 'Analisis teks (pass 4: deteksi orientasi vertikal 90°)...');
+      const rot90 = await rotateImage90(pre.colorSeparatedDataUrl);
+      const pass4 = await worker.recognize(rot90);
+      const t4 = (pass4.data.text || '').trim();
+      const c4 = typeof pass4.data.confidence === 'number' ? pass4.data.confidence : 0;
+      const s4 = scoreOcrPass(t4, c4);
+      if (s4 > bestScore) {
+        bestText = t4;
+        bestConf = c4;
+        bestScore = s4;
+        selectedPass = 'rotated-90-color-separated';
+      }
+    }
+
+    // Pass 5: High-contrast binary fallback
+    if (bestConf < 55 || bestText.length < 8) {
+      onProgress?.(90, 'Analisis teks (pass 5: kontras tinggi)...');
+      const pass5 = await worker.recognize(pre.binaryDataUrl);
+      const t5 = (pass5.data.text || '').trim();
+      const c5 = typeof pass5.data.confidence === 'number' ? pass5.data.confidence : 0;
+      const s5 = scoreOcrPass(t5, c5);
+      if (s5 > bestScore) {
+        bestText = t5;
+        bestConf = c5;
+        bestScore = s5;
         selectedPass = 'binary-high-contrast';
       }
     }
@@ -344,8 +378,12 @@ export async function runMedicineOcr(
       }
     }
 
-    // Use verified catalog name if matched, otherwise use the top real OCR candidate!
-    const fallbackCandidate = localParsed.candidates[0] || '';
+    // Avoid auto-filling short OCR garbage fragments (e.g. "Aga", "ui") when confidence is low
+    const reliableCandidates =
+      confidence !== null && confidence < 0.48
+        ? localParsed.candidates.filter((c) => c.length >= 5)
+        : localParsed.candidates;
+    const fallbackCandidate = reliableCandidates[0] || '';
     const medicineName = backendMatch?.medicine_name || fallbackCandidate;
     const brand = backendMatch?.brand || '';
     const activeIngredients = backendMatch?.active_ingredients || '';

@@ -2,6 +2,7 @@ export interface PreprocessedResult {
   originalDataUrl: string;
   enhancedDataUrl: string;
   binaryDataUrl: string;
+  colorSeparatedDataUrl: string;
   width: number;
   height: number;
   resizedWidth: number;
@@ -185,10 +186,31 @@ export async function preprocessImageForOcr(dataUrl: string): Promise<Preprocess
   }
   binCtx.putImageData(binData, 0, 0);
 
+  // Build color-separated inverted version for white text printed on green/red/blue glossy strips (e.g. PROMAG)
+  // On green strips: Red channel is very dark while white text stays very bright -> invert so text is dark on white!
+  const csCanvas = document.createElement('canvas');
+  csCanvas.width = w;
+  csCanvas.height = h;
+  const csCtx = csCanvas.getContext('2d')!;
+  const csData = csCtx.createImageData(w, h);
+  for (let i = 0; i < totalPixels; i++) {
+    const r = data[i * 4];
+    const g = data[i * 4 + 1];
+    const b = data[i * 4 + 2];
+    const minChannel = Math.min(r, g, b); // Low on saturated green/red/blue, high on white text!
+    const inverted = minChannel > 135 ? 0 : 255; // Dark text on pure white background
+    csData.data[i * 4] = inverted;
+    csData.data[i * 4 + 1] = inverted;
+    csData.data[i * 4 + 2] = inverted;
+    csData.data[i * 4 + 3] = 255;
+  }
+  csCtx.putImageData(csData, 0, 0);
+
   return {
     originalDataUrl: dataUrl,
     enhancedDataUrl: enhCanvas.toDataURL('image/png'),
     binaryDataUrl: binCanvas.toDataURL('image/png'),
+    colorSeparatedDataUrl: csCanvas.toDataURL('image/png'),
     width: origW,
     height: origH,
     resizedWidth: w,
