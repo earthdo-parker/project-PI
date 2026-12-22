@@ -1,9 +1,11 @@
 import {
   Camera,
   CheckCircle2,
+  Crop,
   Loader2,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Save,
   Upload,
   X,
@@ -16,6 +18,7 @@ import {
   validateImageDimensions,
   validateImageFile,
 } from '../services/ocrService';
+import { cropCenterRegion, rotateImage90 } from '../utils/imagePreprocessing';
 import type {
   DosageForm,
   Medicine,
@@ -52,6 +55,7 @@ export function ScannerPage({
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
 
+  const [originalImage, setOriginalImage] = useState<string>('');
   const [capturedImage, setCapturedImage] = useState<string>('');
   const [uploadError, setUploadError] = useState<string>('');
   const [ocrProgress, setOcrProgress] = useState<{ pct: number; status: string }>({
@@ -175,6 +179,7 @@ export function ScannerPage({
     }
 
     stopCamera();
+    setOriginalImage(dataUrl);
     setCapturedImage(dataUrl);
     setStep('preview');
   };
@@ -203,6 +208,7 @@ export function ScannerPage({
         return;
       }
       stopCamera();
+      setOriginalImage(dataUrl);
       setCapturedImage(dataUrl);
       setStep('preview');
     };
@@ -249,8 +255,26 @@ export function ScannerPage({
     }
   };
 
+  const handleRotate = async () => {
+    if (!capturedImage) return;
+    const rotated = await rotateImage90(capturedImage);
+    setCapturedImage(rotated);
+  };
+
+  const handleCropCenter = async () => {
+    if (!capturedImage) return;
+    const cropped = await cropCenterRegion(capturedImage);
+    setCapturedImage(cropped);
+  };
+
+  const handleRestoreOriginal = () => {
+    if (!originalImage) return;
+    setCapturedImage(originalImage);
+  };
+
   const handleReset = () => {
     stopCamera();
+    setOriginalImage('');
     setCapturedImage('');
     setOcrResult(null);
     setUploadError('');
@@ -416,6 +440,31 @@ export function ScannerPage({
                 <>
                   <button
                     type="button"
+                    onClick={handleRotate}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2EAE5] px-3.5 py-2.5 text-sm font-medium text-[#25352F] hover:bg-[#F6FAF7]"
+                  >
+                    <RotateCw className="h-4 w-4" aria-hidden="true" />
+                    <span>Putar 90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCropCenter}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2EAE5] px-3.5 py-2.5 text-sm font-medium text-[#25352F] hover:bg-[#F6FAF7]"
+                  >
+                    <Crop className="h-4 w-4" aria-hidden="true" />
+                    <span>Fokus Tengah</span>
+                  </button>
+                  {capturedImage !== originalImage && (
+                    <button
+                      type="button"
+                      onClick={handleRestoreOriginal}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2EAE5] px-3.5 py-2.5 text-sm font-medium text-[#516159] hover:bg-[#F6FAF7]"
+                    >
+                      <span>Reset Asli</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
                     onClick={() => startCamera()}
                     className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#0F684A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#094B37] sm:flex-none"
                   >
@@ -478,6 +527,31 @@ export function ScannerPage({
                     <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                     <span>Gunakan Foto</span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={handleRotate}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2EAE5] px-3.5 py-2.5 text-sm font-medium text-[#25352F] hover:bg-[#F6FAF7]"
+                  >
+                    <RotateCw className="h-4 w-4" aria-hidden="true" />
+                    <span>Putar 90°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCropCenter}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2EAE5] px-3.5 py-2.5 text-sm font-medium text-[#25352F] hover:bg-[#F6FAF7]"
+                  >
+                    <Crop className="h-4 w-4" aria-hidden="true" />
+                    <span>Fokus Tengah</span>
+                  </button>
+                  {capturedImage !== originalImage && (
+                    <button
+                      type="button"
+                      onClick={handleRestoreOriginal}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2EAE5] px-3.5 py-2.5 text-sm font-medium text-[#516159] hover:bg-[#F6FAF7]"
+                    >
+                      <span>Reset Asli</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => startCamera()}
@@ -585,6 +659,58 @@ export function ScannerPage({
             {ocrResult && !ocrResult.medicineName && (
               <AlertBanner variant="warning" title="Obat belum berhasil diidentifikasi">
                 Teks asli pada gambar belum dapat dicocokkan dengan nama obat. Silakan periksa teks OCR di panel kiri lalu lengkapi data obat secara manual, atau unggah foto yang lebih jelas.
+              </AlertBanner>
+            )}
+
+            {ocrResult && ocrResult.candidateNames && ocrResult.candidateNames.length > 0 && (
+              <div className="rounded-lg border border-[#E2EAE5] bg-[#F6FAF7] p-3">
+                <p className="text-xs font-semibold text-[#25352F]">
+                  Kandidat Nama dari Teks Asli OCR (klik untuk memilih)
+                </p>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {ocrResult.candidateNames.map((cand) => (
+                    <button
+                      key={cand}
+                      type="button"
+                      onClick={() => setEditable((prev) => ({ ...prev, name: cand }))}
+                      className={`rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        editable.name === cand
+                          ? 'border-[#0F684A] bg-[#0F684A] text-white'
+                          : 'border-[#E2EAE5] bg-white text-[#25352F] hover:border-[#A7D7C5]'
+                      }`}
+                    >
+                      {cand}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {ocrResult?.diagnostics && (
+              <details className="rounded-lg border border-[#E2EAE5] bg-white p-3 text-xs text-[#516159]">
+                <summary className="cursor-pointer font-semibold text-[#25352F]">
+                  Diagnosa Teknis OCR &amp; Katalog
+                </summary>
+                <dl className="mt-2 space-y-1">
+                  <div><dt className="inline font-medium text-[#25352F]">Dimensi asli: </dt><dd className="inline">{ocrResult.diagnostics.imageDimensions}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Dimensi proses: </dt><dd className="inline">{ocrResult.diagnostics.resizedDimensions}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Tipe file: </dt><dd className="inline">{ocrResult.diagnostics.fileType}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Worker: </dt><dd className="inline">{ocrResult.diagnostics.workerStatus}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Bahasa: </dt><dd className="inline">{ocrResult.diagnostics.languageStatus}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Preprocessing: </dt><dd className="inline">{ocrResult.diagnostics.preprocessingStatus}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Pass terbaik: </dt><dd className="inline">{ocrResult.diagnostics.selectedPass}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Status OCR: </dt><dd className="inline">{ocrResult.diagnostics.ocrExecutionStatus}</dd></div>
+                  <div><dt className="inline font-medium text-[#25352F]">Status Katalog: </dt><dd className="inline">{ocrResult.diagnostics.catalogStatusLabel}</dd></div>
+                  {ocrResult.diagnostics.backendError && (
+                    <div className="text-[#A42626]"><dt className="inline font-medium">Error Backend: </dt><dd className="inline">{ocrResult.diagnostics.backendError}</dd></div>
+                  )}
+                </dl>
+              </details>
+            )}
+
+            {ocrResult && ocrResult.catalogStatus === 'backend_offline' && (
+              <AlertBanner variant="info" title="Hasil OCR Lokal (Server Katalog Belum Terhubung)">
+                Teks asli gambar tetap dipertahankan. Verifikasi katalog MySQL membutuhkan backend API produksi (<code>VITE_API_BASE_URL</code>). Anda dapat memeriksa dan melengkapi data obat secara manual.
               </AlertBanner>
             )}
 

@@ -62,6 +62,19 @@ export interface ActivityItem {
   timestamp: string;
 }
 
+export interface OcrDiagnostics {
+  imageDimensions: string;
+  resizedDimensions: string;
+  fileType: string;
+  workerStatus: string;
+  languageStatus: string;
+  preprocessingStatus: string;
+  selectedPass: string;
+  ocrExecutionStatus: string;
+  catalogStatusLabel: string;
+  backendError?: string;
+}
+
 export interface OcrExtractionResult {
   mode: 'packaging' | 'prescription';
   medicineName: string;
@@ -78,7 +91,9 @@ export interface OcrExtractionResult {
   unreadableFields: string[];
   isSimulated: boolean;
   engine?: string;
-  catalogStatus?: 'verified_match' | 'catalog_suggestion' | 'not_found';
+  catalogStatus?: 'verified_match' | 'catalog_suggestion' | 'not_found' | 'backend_offline';
+  candidateNames?: string[];
+  diagnostics?: OcrDiagnostics;
 }
 
 export interface InteractionResultItem {

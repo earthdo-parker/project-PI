@@ -1,5 +1,24 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined) || 'http://127.0.0.1:8000/api';
+const ENV_API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim() || '';
+
+function isLocalhost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname;
+  return h === 'localhost' || h === '127.0.0.1';
+}
+
+/**
+ * Resolve API base URL safely:
+ * - If VITE_API_BASE_URL is explicitly configured, always use it.
+ * - On localhost/127.0.0.1 development, default to local Laravel API.
+ * - On production static hosting (e.g., GitHub Pages) without VITE_API_BASE_URL,
+ *   return empty string so the app NEVER fires doomed requests to localhost.
+ */
+const API_BASE_URL = ENV_API_BASE_URL || (isLocalhost() ? 'http://127.0.0.1:8000/api' : '');
 const TOKEN_KEY = 'medicheck.auth.token.v1';
+
+export function isBackendConfigured(): boolean {
+  return API_BASE_URL.length > 0;
+}
 
 export function getAuthToken(): string | null {
   try {
@@ -44,6 +63,13 @@ export async function apiRequest<T>(
   path: string,
   options: RequestInit = {},
 ): Promise<ApiResponse<T>> {
+  if (!API_BASE_URL) {
+    throw new ApiError(
+      'URL backend API produksi belum dikonfigurasi (VITE_API_BASE_URL). Hasil OCR lokal tetap dipertahankan.',
+      0,
+    );
+  }
+
   const token = getAuthToken();
   const headers = new Headers(options.headers || {});
   if (!headers.has('Accept')) {
@@ -64,13 +90,19 @@ export async function apiRequest<T>(
     });
   } catch {
     throw new ApiError(
-      'Tidak dapat terhubung ke server backend MediCheck. Pastikan server API aktif atau gunakan mode demo lokal.',
+      'Tidak dapat terhubung ke server backend MediCheck. Pastikan server API aktif atau lanjutkan dengan pengisian manual.',
       0,
     );
   }
 
   const payload = (await response.json().catch(() => null)) as
-    | { success?: boolean; message?: string; data?: T; errors?: Record<string, string[]>; meta?: Record<string, unknown> }
+    | {
+        success?: boolean;
+        message?: string;
+        data?: T;
+        errors?: Record<string, string[]>;
+        meta?: Record<string, unknown>;
+      }
     | null;
 
   if (!response.ok) {
