@@ -1,4 +1,6 @@
-import type { OcrExtractionResult } from '../types/medicheck';
+import { createWorker } from 'tesseract.js';
+import type { DosageForm, OcrExtractionResult } from '../types/medicheck';
+import { apiRequest } from './apiClient';
 
 export interface ImageValidationResult {
   valid: boolean;
@@ -52,101 +54,165 @@ export async function validateImageDimensions(dataUrl: string): Promise<ImageVal
   });
 }
 
-const SIMULATED_PACKAGING_SAMPLES: Array<Omit<OcrExtractionResult, 'mode' | 'isSimulated'>> = [
-  {
-    medicineName: 'Paracetamol',
-    brand: 'Sanmol',
-    activeIngredients: 'Acetaminophen 500 mg',
-    strength: '500 mg',
-    dosageForm: 'Tablet',
-    expiryDate: '2027-11-12',
-    registrationNumber: 'DBL7622205910A1',
-    frequency: '3x sehari sesudah makan bila demam/nyeri',
-    notes: 'Periksa kembali dosis pada kemasan fisik sebelum mengonsumsi.',
-    rawOcrText:
-      'SANMOL\nPARACETAMOL 500 mg\nTiap tablet mengandung Paracetamol 500 mg\nReg. No: DBL7622205910A1\nEXP: 11/2027',
-    confidence: 0.92,
-    unreadableFields: [],
-  },
-  {
-    medicineName: 'Amoxicillin',
-    brand: 'Amoxsan',
-    activeIngredients: 'Amoxicillin Trihydrate 500 mg',
-    strength: '500 mg',
-    dosageForm: 'Capsule',
-    expiryDate: '2027-06-30',
-    registrationNumber: 'DKL8522206001A1',
-    frequency: '3x sehari tiap 8 jam',
-    notes: 'Antibiotik wajib sesuai resep dokter.',
-    rawOcrText:
-      'AMOXSAN 500\nAmoxicillin Trihydrate setara 500 mg\nKapsul\nNo. Reg: DKL8522206001A1\nEXP: 06/2027',
-    confidence: 0.88,
-    unreadableFields: [],
-  },
-  {
-    medicineName: 'Tidak teridentifikasi',
-    brand: '',
-    activeIngredients: '',
-    strength: '',
-    dosageForm: 'Other',
-    expiryDate: '',
-    registrationNumber: '',
-    frequency: '',
-    notes: 'Sebagian tulisan tidak terbaca. Silakan lengkapi data secara manual.',
-    rawOcrText: '... 500 [buram] ... EXP [terpotong] ...',
-    confidence: 0.38,
-    unreadableFields: ['Nama obat', 'Brand', 'Kandungan aktif', 'Tanggal kedaluwarsa'],
-  },
-];
+function parseVisibleTextLocally(rawText: string) {
+  const normalized = rawText.trim();
 
-const SIMULATED_PRESCRIPTION_SAMPLE: Omit<OcrExtractionResult, 'mode' | 'isSimulated'> = {
-  medicineName: 'Omeprazole',
-  brand: '',
-  activeIngredients: 'Omeprazole 20 mg',
-  strength: '20 mg',
-  dosageForm: 'Capsule',
-  expiryDate: '',
-  registrationNumber: '',
-  frequency: '1x sehari 30 menit sebelum sarapan',
-  notes: 'Aturan penggunaan dari teks resep (simulasi). Konfirmasi dengan apoteker.',
-  rawOcrText: 'R/ Omeprazole 20 mg caps No. XIV\nS 1 dd 1 cap a.c. pagi',
-  confidence: 0.79,
-  unreadableFields: ['Brand', 'Tanggal kedaluwarsa', 'Nomor registrasi'],
-};
+  // Indonesian BPOM registration number pattern (DBL/DKL/DTL/GKL/SD/SI/TI/TR)
+  const regMatch = normalized.match(/\b(D[BKT]L|G[BKT]L|SD|SI|TI|TR|QD|QI)\s*[0-9]{9,13}[A-Z0-9]{0,3}\b/i);
+  const registrationNumber = regMatch ? regMatch[0].replace(/\s+/g, '').toUpperCase() : '';
+
+  // Strength pattern (e.g., 500 mg, 20 mg, 1000 IU, 5 ml)
+  const strengthMatch = normalized.match(/\b([0-9]+(?:[.,][0-9]+)?)\s*(mg|mcg|g|ml|iu|%)\b/i);
+  const strength = strengthMatch ? `${strengthMatch[1]} ${strengthMatch[2].toLowerCase()}` : '';
+
+  // Dosage form strictly from visible text
+  let dosageForm: DosageForm = 'Other';
+  if (/\b(tablet|kaplet|tab)\b/i.test(normalized)) dosageForm = 'Tablet';
+  else if (/\b(kapsul|capsule|caps)\b/i.test(normalized)) dosageForm = 'Capsule';
+  else if (/\b(sirup|syrup|suspensi)\b/i.test(normalized)) dosageForm = 'Syrup';
+  else if (/\b(softgel)\b/i.test(normalized)) dosageForm = 'Softgel';
+  else if (/\b(tetes|drops)\b/i.test(normalized)) dosageForm = 'Drops';
+  else if (/\b(inhaler)\b/i.test(normalized)) dosageForm = 'Inhaler';
+
+  // Expiry date pattern (EXP 11/2027, ED 2027-11-12, etc.)
+  let expiryDate = '';
+  const expMatch = normalized.match(
+    /\b(?:EXP|ED|EXPIRY|KEDALUWARSA)[:.\s]*([0-9]{4}[-/][0-9]{2}[-/][0-9]{2}|[0-9]{2}[-/][0-9]{4}|[0-9]{2}[-/][0-9]{2}[-/][0-9]{4})\b/i,
+  );
+  if (expMatch) {
+    const raw = expMatch[1];
+    if (/^[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}$/.test(raw)) {
+      expiryDate = raw.replace(/\//g, '-');
+    } else if (/^([0-9]{2})[-/]([0-9]{4})$/.test(raw)) {
+      const m = raw.match(/^([0-9]{2})[-/]([0-9]{4})$/);
+      if (m) expiryDate = `${m[2]}-${m[1]}-01`;
+    } else if (/^([0-9]{2})[-/]([0-9]{2})[-/]([0-9]{4})$/.test(raw)) {
+      const m = raw.match(/^([0-9]{2})[-/]([0-9]{2})[-/]([0-9]{4})$/);
+      if (m) expiryDate = `${m[3]}-${m[2]}-${m[1]}`;
+    }
+  }
+
+  return { registrationNumber, strength, dosageForm, expiryDate };
+}
 
 /**
- * Clean abstraction ready to be replaced by a backend OCR/AI API endpoint.
- * IMPORTANT: Never place third-party AI or OCR API keys in frontend code.
+ * REAL image-based OCR using Tesseract.js (reads actual pixels of the image).
+ * ZERO hardcoded Paracetamol/Sanmol/Omeprazole fallback values.
+ * Sends extracted text to Laravel backend (/api/prescriptions/match-text) when
+ * reachable to match against the real MySQL medicine_catalog table.
  */
 export async function runMedicineOcr(
-  _imageDataUrl: string,
+  imageDataUrl: string,
   mode: 'packaging' | 'prescription',
-  sampleHint?: 'paracetamol' | 'amoxicillin' | 'unreadable',
+  onProgress?: (pct: number, status: string) => void,
 ): Promise<OcrExtractionResult> {
-  // Simulate processing delay for realistic UX
-  await new Promise((resolve) => setTimeout(resolve, 1100));
+  const worker = await createWorker('eng+ind', 1, {
+    logger: (msg) => {
+      if (onProgress && typeof msg.progress === 'number') {
+        onProgress(Math.round(msg.progress * 100), msg.status || 'Memproses gambar...');
+      }
+    },
+  });
 
-  if (mode === 'prescription') {
+  try {
+    const { data } = await worker.recognize(imageDataUrl);
+    const rawOcrText = (data.text || '').trim();
+    const confidence =
+      typeof data.confidence === 'number' && !Number.isNaN(data.confidence)
+        ? Math.max(0, Math.min(1, data.confidence / 100))
+        : null;
+
+    const localParsed = parseVisibleTextLocally(rawOcrText);
+
+    // Attempt real catalog matching against MySQL backend if online
+    let backendMatch: {
+      medicine_name: string;
+      brand: string;
+      active_ingredients: string;
+      strength: string;
+      dosage_form: DosageForm;
+      expiry_date: string;
+      registration_number: string;
+      catalog_status: 'verified_match' | 'catalog_suggestion' | 'not_found';
+    } | null = null;
+
+    if (rawOcrText.length >= 4) {
+      try {
+        const res = await apiRequest<{
+          extracted_fields: {
+            medicine_name: string;
+            brand: string;
+            active_ingredients: string;
+            strength: string;
+            dosage_form: DosageForm;
+            expiry_date: string;
+            registration_number: string;
+          };
+          catalog_status: 'verified_match' | 'catalog_suggestion' | 'not_found';
+        }>('/prescriptions/match-text', {
+          method: 'POST',
+          body: JSON.stringify({
+            raw_text: rawOcrText,
+            confidence,
+            engine: 'tesseract.js',
+          }),
+        });
+        backendMatch = {
+          ...res.data.extracted_fields,
+          catalog_status: res.data.catalog_status,
+        };
+      } catch {
+        // Backend offline (e.g., static GitHub Pages deploy): keep ONLY real extracted fields
+        backendMatch = null;
+      }
+    }
+
+    const medicineName = backendMatch?.medicine_name || '';
+    const brand = backendMatch?.brand || '';
+    const activeIngredients = backendMatch?.active_ingredients || '';
+    const strength = backendMatch?.strength || localParsed.strength;
+    const dosageForm =
+      localParsed.dosageForm !== 'Other'
+        ? localParsed.dosageForm
+        : backendMatch?.dosage_form || 'Other';
+    const expiryDate = backendMatch?.expiry_date || localParsed.expiryDate;
+    const registrationNumber =
+      backendMatch?.registration_number || localParsed.registrationNumber;
+
+    const unreadableFields: string[] = [];
+    if (!medicineName) unreadableFields.push('Nama obat');
+    if (!brand) unreadableFields.push('Brand / Merek');
+    if (!activeIngredients) unreadableFields.push('Kandungan aktif');
+    if (!strength) unreadableFields.push('Kekuatan / dosis');
+    if (!expiryDate) unreadableFields.push('Tanggal kedaluwarsa');
+    if (!registrationNumber) unreadableFields.push('Nomor registrasi');
+
+    const identified = Boolean(medicineName);
+    const catalogStatus = backendMatch?.catalog_status ?? 'not_found';
+
     return {
-      mode: 'prescription',
-      ...SIMULATED_PRESCRIPTION_SAMPLE,
-      isSimulated: true,
+      mode,
+      medicineName,
+      brand,
+      activeIngredients,
+      strength,
+      dosageForm,
+      expiryDate,
+      registrationNumber,
+      frequency: '',
+      notes: !rawOcrText
+        ? 'Tidak ada teks yang terbaca dari gambar. Coba foto ulang di tempat lebih terang atau isi manual.'
+        : !identified
+          ? 'Obat belum berhasil diidentifikasi secara otomatis dari teks kemasan. Silakan lengkapi secara manual.'
+          : '',
+      rawOcrText,
+      confidence,
+      unreadableFields,
+      isSimulated: false,
+      engine: 'tesseract.js',
+      catalogStatus,
     };
+  } finally {
+    await worker.terminate();
   }
-
-  let sample = SIMULATED_PACKAGING_SAMPLES[0];
-  if (sampleHint === 'amoxicillin') {
-    sample = SIMULATED_PACKAGING_SAMPLES[1];
-  } else if (sampleHint === 'unreadable') {
-    sample = SIMULATED_PACKAGING_SAMPLES[2];
-  } else {
-    // Deterministic pick from packaging sample list
-    sample = SIMULATED_PACKAGING_SAMPLES[0];
-  }
-
-  return {
-    mode: 'packaging',
-    ...sample,
-    isSimulated: true,
-  };
 }

@@ -42,6 +42,7 @@ return [
     'google_vision' => [
         'project_id' => env('GOOGLE_CLOUD_PROJECT_ID'),
         'credentials' => env('GOOGLE_APPLICATION_CREDENTIALS'),
+        'api_key' => env('GOOGLE_CLOUD_VISION_API_KEY'),
         'endpoint' => env('GOOGLE_VISION_ENDPOINT'),
     ],
 

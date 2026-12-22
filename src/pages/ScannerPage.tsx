@@ -47,7 +47,6 @@ export function ScannerPage({
 }: ScannerPageProps) {
   const [step, setStep] = useState<ScannerStep>('idle');
   const [scanMode, setScanMode] = useState<'packaging' | 'prescription'>('packaging');
-  const [sampleHint, setSampleHint] = useState<'paracetamol' | 'amoxicillin' | 'unreadable'>('paracetamol');
 
   const [cameraError, setCameraError] = useState<string>('');
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -55,6 +54,10 @@ export function ScannerPage({
 
   const [capturedImage, setCapturedImage] = useState<string>('');
   const [uploadError, setUploadError] = useState<string>('');
+  const [ocrProgress, setOcrProgress] = useState<{ pct: number; status: string }>({
+    pct: 0,
+    status: 'Menyiapkan OCR...',
+  });
 
   const [ocrResult, setOcrResult] = useState<OcrExtractionResult | null>(null);
   const [editable, setEditable] = useState({
@@ -98,7 +101,7 @@ export function ScannerPage({
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         setCameraError(
-          'Browser ini tidak mendukung akses kamera langsung (MediaDevices API). Pastikan menggunakan HTTPS atau localhost, atau gunakan fitur Upload Image.',
+          'Browser ini tidak mendukung akses kamera langsung (MediaDevices API). Pastikan menggunakan HTTPS atau localhost, atau gunakan fitur Unggah Gambar.',
         );
         return;
       }
@@ -118,7 +121,6 @@ export function ScannerPage({
         streamRef.current = stream;
         setStep('camera');
 
-        // Refresh device list after permission is granted
         const allDevices = await navigator.mediaDevices.enumerateDevices();
         const videoInputs = allDevices.filter((d) => d.kind === 'videoinput');
         setDevices(videoInputs);
@@ -136,11 +138,11 @@ export function ScannerPage({
         const name = err instanceof Error ? err.name : '';
         if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
           setCameraError(
-            'Izin kamera ditolak. Aktifkan izin kamera pada pengaturan browser Anda, atau gunakan tombol Upload Image sebagai alternatif.',
+            'Izin kamera ditolak. Aktifkan izin kamera pada pengaturan browser Anda, atau gunakan tombol Unggah Gambar sebagai alternatif.',
           );
         } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
           setCameraError(
-            'Tidak ada kamera yang terdeteksi pada perangkat ini. Silakan unggah foto kemasan obat melalui Upload Image.',
+            'Tidak ada kamera yang terdeteksi pada perangkat ini. Silakan unggah foto kemasan obat melalui Unggah Gambar.',
           );
         } else {
           setCameraError(
@@ -164,7 +166,7 @@ export function ScannerPage({
     if (!ctx) return;
 
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
 
     const check = await validateImageDimensions(dataUrl);
     if (!check.valid) {
@@ -209,27 +211,42 @@ export function ScannerPage({
 
   const handleProcessImage = async () => {
     if (!capturedImage) return;
+    setUploadError('');
+    setOcrProgress({ pct: 0, status: 'Memulai pembacaan teks gambar (OCR)...' });
     setStep('processing');
-    const result = await runMedicineOcr(capturedImage, scanMode, sampleHint);
-    setOcrResult(result);
-    setEditable({
-      name: result.medicineName === 'Tidak teridentifikasi' ? '' : result.medicineName,
-      brand: result.brand,
-      activeIngredients: result.activeIngredients,
-      strength: result.strength,
-      dosageForm: result.dosageForm,
-      expiryDate: result.expiryDate,
-      registrationNumber: result.registrationNumber,
-      frequency: result.frequency,
-      notes: result.notes,
-    });
-    setStep('result');
-    onLogScanActivity(
-      `Pemindaian ${scanMode === 'packaging' ? 'kemasan' : 'resep'} (Simulasi OCR)`,
-      result.medicineName === 'Tidak teridentifikasi'
-        ? 'Sebagian tulisan tidak terbaca — menunggu input manual.'
-        : `Terbaca sebagai ${result.medicineName} ${result.strength}.`,
-    );
+
+    try {
+      const result = await runMedicineOcr(capturedImage, scanMode, (pct, status) => {
+        setOcrProgress({ pct, status });
+      });
+
+      setOcrResult(result);
+      setEditable({
+        name: result.medicineName,
+        brand: result.brand,
+        activeIngredients: result.activeIngredients,
+        strength: result.strength,
+        dosageForm: result.dosageForm,
+        expiryDate: result.expiryDate,
+        registrationNumber: result.registrationNumber,
+        frequency: result.frequency,
+        notes: result.notes,
+      });
+      setStep('result');
+      onLogScanActivity(
+        `Pemindaian ${scanMode === 'packaging' ? 'kemasan' : 'resep'} (${result.engine || 'OCR'})`,
+        result.medicineName
+          ? `Terdeteksi dari teks asli: ${result.medicineName} ${result.strength}.`
+          : 'Obat belum berhasil diidentifikasi otomatis — menunggu input manual.',
+      );
+    } catch (err) {
+      setUploadError(
+        err instanceof Error
+          ? `Gagal menjalankan OCR: ${err.message}`
+          : 'Gagal membaca teks gambar. Pastikan koneksi internet tersedia untuk memuat model OCR atau isi manual.',
+      );
+      setStep('preview');
+    }
   };
 
   const handleReset = () => {
@@ -259,7 +276,7 @@ export function ScannerPage({
       activeIngredients: editable.activeIngredients.trim(),
       strength: editable.strength.trim(),
       dosageForm: editable.dosageForm,
-      category: scanMode === 'prescription' ? 'Prescription' : 'Scanned Medicine',
+      category: scanMode === 'prescription' ? 'Resep' : 'Hasil Pindai',
       frequency: editable.frequency.trim(),
       expiryDate: editable.expiryDate,
       registrationNumber: editable.registrationNumber.trim(),
@@ -280,11 +297,11 @@ export function ScannerPage({
             Ambil foto langsung menggunakan kamera perangkat atau unggah foto kemasan/resep obat.
           </p>
         </div>
-        <Badge variant="simulated">Mode Simulasi AI / OCR</Badge>
+        <Badge variant="safe">OCR Gambar Nyata (Tesseract.js)</Badge>
       </div>
 
-      <AlertBanner variant="disclaimer" title="Status Integrasi AI / OCR">
-        Akses kamera menggunakan MediaDevices API asli di browser Anda. Tahap pembacaan teks (OCR) dan pencocokan obat saat ini dijalankan sebagai <strong>simulasi demo</strong> tanpa mengirim gambar ke server eksternal atau menyimpan API key di frontend. Hasil tidak disimpan otomatis tanpa konfirmasi Anda.
+      <AlertBanner variant="disclaimer" title="Cara Kerja OCR MediCheck">
+        Sistem membaca <strong>teks asli dari gambar</strong> menggunakan OCR (bukan simulasi atau hasil statis), lalu mencocokkan teks yang terbaca dengan katalog backend MySQL bila terhubung. Jika tulisan tidak terbaca atau obat tidak ada di katalog, sistem tidak akan mengarang data — silakan periksa dan lengkapi secara manual sebelum menyimpan.
       </AlertBanner>
 
       {cameraError && (
@@ -293,7 +310,7 @@ export function ScannerPage({
         </AlertBanner>
       )}
       {uploadError && (
-        <AlertBanner variant="danger" title="Validasi Gambar Gagal">
+        <AlertBanner variant="danger" title="Validasi / Proses Gambar Gagal">
           {uploadError}
         </AlertBanner>
       )}
@@ -341,21 +358,9 @@ export function ScannerPage({
                   Resep Dokter
                 </button>
               </div>
-
-              {scanMode === 'packaging' && (
-                <select
-                  aria-label="Pilih skenario simulasi OCR"
-                  value={sampleHint}
-                  onChange={(e) =>
-                    setSampleHint(e.target.value as 'paracetamol' | 'amoxicillin' | 'unreadable')
-                  }
-                  className="rounded-lg border border-[#E2EAE5] bg-white px-2.5 py-1.5 text-xs text-[#516159]"
-                >
-                  <option value="paracetamol">Simulasi: Paracetamol 500 mg</option>
-                  <option value="amoxicillin">Simulasi: Amoxicillin 500 mg</option>
-                  <option value="unreadable">Simulasi: Tulisan tidak terbaca</option>
-                </select>
-              )}
+              <span className="text-xs text-[#68776F]">
+                Bahasa OCR: Indonesia &amp; Inggris
+              </span>
             </div>
 
             {/* Viewport */}
@@ -365,7 +370,7 @@ export function ScannerPage({
                   <Camera className="mx-auto mb-3 h-10 w-10 text-[#A7D7C5]" aria-hidden="true" />
                   <p className="text-base font-medium">Siap memindai obat</p>
                   <p className="mt-1 max-w-sm text-xs text-[#C7D7D0]">
-                    Klik <strong>Take Photo</strong> untuk membuka kamera perangkat secara langsung, atau <strong>Upload Image</strong> untuk memilih foto dari galeri.
+                    Klik <strong>Ambil Foto</strong> untuk membuka kamera perangkat secara langsung, atau <strong>Unggah Gambar</strong> untuk memilih foto dari perangkat Anda.
                   </p>
                 </div>
               )}
@@ -395,11 +400,12 @@ export function ScannerPage({
               )}
 
               {step === 'processing' && (
-                <div className="flex flex-col items-center gap-3 text-white">
+                <div className="flex flex-col items-center gap-3 px-6 text-center text-white">
                   <Loader2 className="h-8 w-8 animate-spin text-[#A7D7C5]" />
                   <p className="text-sm font-medium">
-                    Menjalankan simulasi pembacaan OCR...
+                    Membaca teks asli dari gambar ({ocrProgress.pct}%)
                   </p>
+                  <p className="text-xs text-[#C7D7D0]">{ocrProgress.status}</p>
                 </div>
               )}
             </div>
@@ -533,13 +539,13 @@ export function ScannerPage({
         /* Identification Result View */
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="space-y-4 rounded-xl border border-[#E2EAE5] bg-white p-5 lg:col-span-5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="font-sans text-base font-semibold text-[#25352F]">
                 Foto Asli yang Dipindai
               </h2>
               {ocrResult?.confidence != null && (
-                <Badge variant={ocrResult.confidence >= 0.7 ? 'safe' : 'warning'}>
-                  {Math.round(ocrResult.confidence * 100)}% (Simulasi)
+                <Badge variant={ocrResult.confidence >= 0.65 ? 'safe' : 'warning'}>
+                  Keyakinan OCR: {Math.round(ocrResult.confidence * 100)}%
                 </Badge>
               )}
             </div>
@@ -552,10 +558,10 @@ export function ScannerPage({
             </div>
             <div className="rounded-lg border border-[#E2EAE5] bg-[#F6FAF7] p-3">
               <p className="text-xs font-semibold text-[#25352F]">
-                Teks OCR (Simulasi)
+                Teks Asli Hasil OCR ({ocrResult?.engine || 'tesseract.js'})
               </p>
-              <pre className="mt-1.5 whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#516159]">
-                {ocrResult?.rawOcrText}
+              <pre className="mt-1.5 max-h-48 overflow-y-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-[#516159]">
+                {ocrResult?.rawOcrText || '(Tidak ada teks yang terbaca dari gambar)'}
               </pre>
             </div>
           </div>
@@ -567,24 +573,35 @@ export function ScannerPage({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2EAE5] pb-3">
               <div>
                 <h2 className="font-sans text-lg font-semibold text-[#25352F]">
-                  Hasil Identifikasi (Dapat Diedit)
+                  Verifikasi Hasil Identifikasi
                 </h2>
                 <p className="text-xs text-[#68776F]">
-                  Periksa dan koreksi bila perlu sebelum menekan Save to My Medicines.
+                  Periksa dan koreksi bila perlu sebelum menekan Konfirmasi &amp; Simpan ke Obat Saya.
                 </p>
               </div>
-              <Badge variant="simulated">Tidak Disimpan Otomatis</Badge>
+              <Badge variant="neutral">Tidak Disimpan Otomatis</Badge>
             </div>
 
-            {ocrResult && ocrResult.unreadableFields.length > 0 && (
-              <AlertBanner variant="warning" title="Sebagian informasi tidak terbaca">
-                Bidang berikut tidak teridentifikasi otomatis:{' '}
-                <strong>{ocrResult.unreadableFields.join(', ')}</strong>. Mohon lengkapi secara manual sesuai label fisik.
+            {ocrResult && !ocrResult.medicineName && (
+              <AlertBanner variant="warning" title="Obat belum berhasil diidentifikasi">
+                Teks asli pada gambar belum dapat dicocokkan dengan nama obat. Silakan periksa teks OCR di panel kiri lalu lengkapi data obat secara manual, atau unggah foto yang lebih jelas.
+              </AlertBanner>
+            )}
+
+            {ocrResult && ocrResult.catalogStatus === 'not_found' && (
+              <AlertBanner variant="info" title="Obat tidak ditemukan dalam katalog">
+                Anda tetap dapat menyimpan obat ini secara manual setelah memastikan seluruh informasi sesuai kemasan fisik.
+              </AlertBanner>
+            )}
+
+            {ocrResult && ocrResult.catalogStatus === 'catalog_suggestion' && (
+              <AlertBanner variant="info" title="Saran Pencocokan Katalog (Belum Terverifikasi BPOM Live)">
+                Ditemukan kecocokan di katalog demonstrasi lokal. Pastikan kembali nama, kandungan, dan dosis sesuai kemasan.
               </AlertBanner>
             )}
 
             {savedSuccess && (
-              <AlertBanner variant="info" title="Berhasil disimpan ke My Medicines">
+              <AlertBanner variant="info" title="Berhasil disimpan ke Obat Saya">
                 Informasi obat telah ditambahkan setelah konfirmasi Anda.
               </AlertBanner>
             )}
@@ -597,7 +614,7 @@ export function ScannerPage({
                   required
                   value={editable.name}
                   onChange={(e) => setEditable({ ...editable, name: e.target.value })}
-                  placeholder="Isi manual jika tidak terbaca"
+                  placeholder="Isi manual jika belum terbaca"
                   className="w-full rounded-lg border border-[#E2EAE5] px-3 py-2 text-sm focus:border-[#0F684A] focus:outline-none focus:ring-2 focus:ring-[#0F684A]/20"
                 />
               </label>
@@ -619,7 +636,7 @@ export function ScannerPage({
                   onChange={(e) =>
                     setEditable({ ...editable, activeIngredients: e.target.value })
                   }
-                  placeholder="Contoh: Acetaminophen 500 mg"
+                  placeholder="Contoh sesuai label kemasan"
                   className="w-full rounded-lg border border-[#E2EAE5] px-3 py-2 text-sm focus:border-[#0F684A] focus:outline-none focus:ring-2 focus:ring-[#0F684A]/20"
                 />
               </label>
@@ -629,7 +646,7 @@ export function ScannerPage({
                   type="text"
                   value={editable.strength}
                   onChange={(e) => setEditable({ ...editable, strength: e.target.value })}
-                  placeholder="Contoh: 500 mg"
+                  placeholder="Misal: 500 mg"
                   className="w-full rounded-lg border border-[#E2EAE5] px-3 py-2 text-sm focus:border-[#0F684A] focus:outline-none focus:ring-2 focus:ring-[#0F684A]/20"
                 />
               </label>

@@ -151,4 +151,36 @@ class MediCheckApiTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.0.brand', 'Sanmol');
     }
+
+    public function test_ocr_text_matching_does_not_hardcode_paracetamol_and_handles_three_cases(): void
+    {
+        // Case 1: Different medicine (Amoxicillin / Amoxsan)
+        $this->postJson('/api/prescriptions/match-text', [
+            'raw_text' => 'AMOXSAN Amoxicillin 500 mg Kapsul No Reg DKL8522206001A1 EXP 06/2027',
+            'confidence' => 0.87,
+        ])->assertOk()
+            ->assertJsonPath('data.is_simulated', false)
+            ->assertJsonPath('data.extracted_fields.medicine_name', 'Amoxicillin')
+            ->assertJsonPath('data.extracted_fields.strength', '500 mg')
+            ->assertJsonPath('data.extracted_fields.dosage_form', 'Capsule')
+            ->assertJsonPath('data.extracted_fields.expiry_date', '2027-06-01');
+
+        // Case 2: Unknown medicine not in catalog (must NOT return Paracetamol)
+        $this->postJson('/api/prescriptions/match-text', [
+            'raw_text' => 'OBAT BARU XYZ 250 mg Tablet EXP 08/2028',
+            'confidence' => 0.74,
+        ])->assertOk()
+            ->assertJsonPath('data.catalog_status', 'not_found')
+            ->assertJsonPath('data.extracted_fields.medicine_name', '')
+            ->assertJsonPath('data.extracted_fields.strength', '250 mg')
+            ->assertJsonPath('data.extracted_fields.expiry_date', '2028-08-01');
+
+        // Case 3: Unreadable image text (must NOT invent any medicine)
+        $this->postJson('/api/prescriptions/match-text', [
+            'raw_text' => '...',
+            'confidence' => 0.12,
+        ])->assertOk()
+            ->assertJsonPath('data.processing_status', 'unreadable')
+            ->assertJsonPath('data.extracted_fields.medicine_name', '');
+    }
 }

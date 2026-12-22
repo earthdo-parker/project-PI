@@ -20,6 +20,7 @@ Route::get('/health', fn () => response()->json([
 
 Route::get('/catalog', [MedicineCatalogController::class, 'index']);
 Route::post('/interactions/check', [InteractionController::class, 'check']);
+Route::post('/prescriptions/match-text', [PrescriptionOcrController::class, 'matchExtractedText']);
 
 Route::prefix('auth')->group(function () {
     Route::post('/register', [AuthController::class, 'register']);

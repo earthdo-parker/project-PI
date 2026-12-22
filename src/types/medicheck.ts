@@ -76,7 +76,9 @@ export interface OcrExtractionResult {
   rawOcrText: string;
   confidence: number | null;
   unreadableFields: string[];
-  isSimulated: true;
+  isSimulated: boolean;
+  engine?: string;
+  catalogStatus?: 'verified_match' | 'catalog_suggestion' | 'not_found';
 }
 
 export interface InteractionResultItem {
